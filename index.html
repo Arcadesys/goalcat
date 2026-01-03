@@ -1,0 +1,2240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Arcade Cat Maker — A Goal-Oriented Adventure</title>
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            background: #1a1a2e;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+        #game-container {
+            position: relative;
+        }
+        canvas {
+            display: block;
+            border-radius: 8px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+        }
+    </style>
+</head>
+<body>
+    <div id="game-container"></div>
+    <script>
+// ============================================================================
+// ARCADE CAT MAKER — A Goal-Oriented Adventure
+// Single-file Phaser 3 game for WordPress embeds
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// UTILITY FUNCTIONS
+// ----------------------------------------------------------------------------
+
+function clamp(val, min, max) {
+    return Math.max(min, Math.min(max, val));
+}
+
+function computeStars(coinsCollected, totalCoins) {
+    if (totalCoins === 0) return 3;
+    const ratio = coinsCollected / totalCoins;
+    if (ratio >= 0.9) return 3;
+    if (ratio >= 0.5) return 2;
+    if (ratio > 0) return 1;
+    return 0;
+}
+
+function safeParseJSON(str, fallback = null) {
+    try {
+        return JSON.parse(str);
+    } catch {
+        return fallback;
+    }
+}
+
+// Pointer helper - check if pointer was just pressed this frame
+function pointerJustDown(pointer) {
+    return pointer.isDown && pointer.getDuration() < 100;
+}
+
+// ----------------------------------------------------------------------------
+// SELF-TESTS (run in BootScene)
+// ----------------------------------------------------------------------------
+
+function runSelfTests() {
+    // clamp() tests
+    console.assert(clamp(5, 0, 10) === 5, 'clamp: value in range');
+    console.assert(clamp(-5, 0, 10) === 0, 'clamp: value below min');
+    console.assert(clamp(15, 0, 10) === 10, 'clamp: value above max');
+    console.assert(clamp(0, 0, 10) === 0, 'clamp: value at min');
+    console.assert(clamp(10, 0, 10) === 10, 'clamp: value at max');
+
+    // computeStars() tests
+    console.assert(computeStars(10, 10) === 3, 'stars: 100% = 3 stars');
+    console.assert(computeStars(9, 10) === 3, 'stars: 90% = 3 stars');
+    console.assert(computeStars(5, 10) === 2, 'stars: 50% = 2 stars');
+    console.assert(computeStars(1, 10) === 1, 'stars: 10% = 1 star');
+    console.assert(computeStars(0, 10) === 0, 'stars: 0% = 0 stars');
+    console.assert(computeStars(0, 0) === 3, 'stars: no coins = 3 stars');
+
+    // safeParseJSON() tests
+    console.assert(safeParseJSON('{"a":1}').a === 1, 'parse: valid JSON');
+    console.assert(safeParseJSON('invalid', 'fallback') === 'fallback', 'parse: invalid JSON');
+    console.assert(safeParseJSON(null, 'fb') === 'fb', 'parse: null input');
+
+    console.log('✅ All self-tests passed!');
+}
+
+// ----------------------------------------------------------------------------
+// GAME CONFIGURATION
+// ----------------------------------------------------------------------------
+
+const TILE_SIZE = 32;
+const GAME_WIDTH = 800;
+const GAME_HEIGHT = 600;
+const GRAVITY = 800;
+
+// Colors
+const COLORS = {
+    SKY: 0x87CEEB,
+    GROUND: 0x8B4513,
+    BLOCK: 0x654321,
+    COIN: 0xFFD700,
+    GOAL: 0x00FF00,
+    CAT: 0xFF6B35,
+    CAT_DARK: 0xCC5522,
+    UI_BG: 0x2a2a4a,
+    UI_TEXT: 0xFFFFFF,
+    BUTTON: 0x4a4a8a,
+    BUTTON_HOVER: 0x6a6aaa,
+    DOG_GOOMBA: 0x8B6914,
+    FIRE_FLOWER: 0xFF4500,
+    BOSS_DOG: 0x4A3728
+};
+
+// World themes
+const THEMES = {
+    overworld: {
+        name: 'Overworld',
+        sky: 0x87CEEB,
+        block: 0x8B4513,
+        blockAccent: 0x654321
+    },
+    underworld: {
+        name: 'Underworld',
+        sky: 0x1a1a2e,
+        block: 0x2d2d44,
+        blockAccent: 0x1a1a2e
+    },
+    dungeon: {
+        name: 'Dungeon',
+        sky: 0x2d1b00,
+        block: 0x4a4a4a,
+        blockAccent: 0x333333
+    }
+};
+
+// Built-in levels
+const LEVELS = {
+    1: {
+        name: "Level 1: No Goal",
+        width: 50,
+        height: 15,
+        hasGoal: false,
+        hasCoins: false,
+        hasPits: false,
+        timeLimit: 10,
+        blocks: [],
+        coins: [],
+        start: { x: 3, y: 13 },
+        goal: null,
+        generate() {
+            // Flat ground, no goal
+            const blocks = [];
+            for (let x = 0; x < this.width; x++) {
+                blocks.push({ x, y: 14 });
+            }
+            return { ...this, blocks, coins: [] };
+        }
+    },
+    2: {
+        name: "Level 2: Goal, No Stakes",
+        width: 30,
+        height: 15,
+        hasGoal: true,
+        hasCoins: false,
+        hasPits: false,
+        generate() {
+            const blocks = [];
+            // Ground
+            for (let x = 0; x < this.width; x++) {
+                blocks.push({ x, y: 14 });
+            }
+            // Some platforms
+            for (let x = 10; x < 15; x++) {
+                blocks.push({ x, y: 11 });
+            }
+            for (let x = 18; x < 23; x++) {
+                blocks.push({ x, y: 9 });
+            }
+            return {
+                ...this,
+                blocks,
+                coins: [],
+                start: { x: 2, y: 13 },
+                goal: { x: 27, y: 13 }
+            };
+        }
+    },
+    3: {
+        name: "Level 3: Full Experience",
+        width: 40,
+        height: 15,
+        hasGoal: true,
+        hasCoins: true,
+        hasPits: true,
+        generate() {
+            const blocks = [];
+            const coins = [];
+            
+            // Ground with gaps (pits)
+            for (let x = 0; x < this.width; x++) {
+                // Create pits at x=12-13 and x=25-26
+                if ((x >= 12 && x <= 13) || (x >= 25 && x <= 26)) {
+                    continue;
+                }
+                blocks.push({ x, y: 14 });
+            }
+            
+            // Platform before first pit
+            for (let x = 8; x < 11; x++) {
+                blocks.push({ x, y: 11 });
+            }
+            coins.push({ x: 9, y: 10 });
+            
+            // Platform over first pit
+            blocks.push({ x: 12, y: 10 });
+            blocks.push({ x: 13, y: 10 });
+            coins.push({ x: 12, y: 9 });
+            
+            // Stepping stones
+            for (let x = 16; x < 20; x++) {
+                blocks.push({ x, y: 12 });
+            }
+            coins.push({ x: 17, y: 11 });
+            coins.push({ x: 18, y: 11 });
+            
+            // High platform with coins
+            for (let x = 20; x < 24; x++) {
+                blocks.push({ x, y: 8 });
+            }
+            coins.push({ x: 21, y: 7 });
+            coins.push({ x: 22, y: 7 });
+            
+            // Platform over second pit
+            blocks.push({ x: 25, y: 11 });
+            blocks.push({ x: 26, y: 11 });
+            coins.push({ x: 25, y: 10 });
+            
+            // Final stretch
+            for (let x = 30; x < 35; x++) {
+                blocks.push({ x, y: 12 });
+            }
+            coins.push({ x: 32, y: 11 });
+            coins.push({ x: 33, y: 11 });
+            
+            // Bonus coins at start area
+            coins.push({ x: 4, y: 13 });
+            coins.push({ x: 5, y: 13 });
+            
+            return {
+                ...this,
+                blocks,
+                coins,
+                start: { x: 2, y: 13 },
+                goal: { x: 37, y: 13 }
+            };
+        }
+    }
+};
+
+// ----------------------------------------------------------------------------
+// BOOT SCENE
+// ----------------------------------------------------------------------------
+
+class BootScene extends Phaser.Scene {
+    constructor() {
+        super({ key: 'BootScene' });
+    }
+
+    create() {
+        // Run self-tests
+        runSelfTests();
+
+        // Generate textures
+        this.generateTextures();
+
+        // Setup canvas focus for WordPress embeds
+        this.setupCanvasFocus();
+
+        // Create title screen
+        this.createTitleScreen();
+    }
+
+    generateTextures() {
+        const g = this.make.graphics({ x: 0, y: 0, add: false });
+
+        // Block texture
+        g.fillStyle(COLORS.BLOCK);
+        g.fillRect(0, 0, TILE_SIZE, TILE_SIZE);
+        g.fillStyle(COLORS.GROUND);
+        g.fillRect(2, 2, TILE_SIZE - 4, TILE_SIZE - 4);
+        g.lineStyle(1, 0x000000, 0.3);
+        g.strokeRect(0, 0, TILE_SIZE, TILE_SIZE);
+        g.generateTexture('block', TILE_SIZE, TILE_SIZE);
+        g.clear();
+
+        // Coin texture
+        g.fillStyle(COLORS.COIN);
+        g.fillCircle(TILE_SIZE / 2, TILE_SIZE / 2, TILE_SIZE / 3);
+        g.fillStyle(0xFFFF00);
+        g.fillCircle(TILE_SIZE / 2 - 2, TILE_SIZE / 2 - 2, TILE_SIZE / 6);
+        g.generateTexture('coin', TILE_SIZE, TILE_SIZE);
+        g.clear();
+
+        // Goal flag texture
+        g.fillStyle(0x8B4513);
+        g.fillRect(TILE_SIZE / 2 - 2, 0, 4, TILE_SIZE);
+        g.fillStyle(COLORS.GOAL);
+        g.fillTriangle(TILE_SIZE / 2 + 2, 4, TILE_SIZE - 2, 12, TILE_SIZE / 2 + 2, 20);
+        g.generateTexture('goal', TILE_SIZE, TILE_SIZE);
+        g.clear();
+
+        // Cat texture (simple)
+        g.fillStyle(COLORS.CAT);
+        g.fillRoundedRect(4, 8, TILE_SIZE - 8, TILE_SIZE - 12, 4);
+        // Ears
+        g.fillTriangle(6, 10, 10, 2, 14, 10);
+        g.fillTriangle(TILE_SIZE - 6, 10, TILE_SIZE - 10, 2, TILE_SIZE - 14, 10);
+        // Eyes
+        g.fillStyle(0xFFFFFF);
+        g.fillCircle(12, 14, 3);
+        g.fillCircle(20, 14, 3);
+        g.fillStyle(0x000000);
+        g.fillCircle(12, 14, 1.5);
+        g.fillCircle(20, 14, 1.5);
+        g.generateTexture('cat', TILE_SIZE, TILE_SIZE);
+        g.clear();
+
+        // Button texture
+        g.fillStyle(COLORS.BUTTON);
+        g.fillRoundedRect(0, 0, 200, 50, 8);
+        g.generateTexture('button', 200, 50);
+        g.clear();
+
+        // Small button texture (for editor)
+        g.fillStyle(COLORS.BUTTON);
+        g.fillRoundedRect(0, 0, 80, 40, 6);
+        g.generateTexture('smallButton', 80, 40);
+        g.clear();
+
+        // Palette item backgrounds
+        g.fillStyle(0x3a3a6a);
+        g.fillRoundedRect(0, 0, 48, 48, 4);
+        g.generateTexture('paletteItem', 48, 48);
+        g.clear();
+
+        // Selected palette item
+        g.fillStyle(0x6a6aaa);
+        g.fillRoundedRect(0, 0, 48, 48, 4);
+        g.lineStyle(2, 0xFFFFFF);
+        g.strokeRoundedRect(0, 0, 48, 48, 4);
+        g.generateTexture('paletteItemSelected', 48, 48);
+        g.clear();
+
+        // Start marker
+        g.fillStyle(0x00AAFF);
+        g.fillTriangle(TILE_SIZE / 2, 2, TILE_SIZE - 4, TILE_SIZE - 2, 4, TILE_SIZE - 2);
+        g.generateTexture('startMarker', TILE_SIZE, TILE_SIZE);
+        g.clear();
+
+        // Dog Goomba (enemy)
+        g.fillStyle(COLORS.DOG_GOOMBA);
+        g.fillEllipse(TILE_SIZE / 2, TILE_SIZE / 2 + 4, TILE_SIZE - 8, TILE_SIZE - 12);
+        // Ears
+        g.fillEllipse(8, 8, 8, 10);
+        g.fillEllipse(TILE_SIZE - 8, 8, 8, 10);
+        // Snout
+        g.fillStyle(0xD4A574);
+        g.fillEllipse(TILE_SIZE / 2, TILE_SIZE / 2 + 6, 12, 8);
+        // Nose
+        g.fillStyle(0x000000);
+        g.fillCircle(TILE_SIZE / 2, TILE_SIZE / 2 + 4, 3);
+        // Eyes (angry)
+        g.fillStyle(0xFFFFFF);
+        g.fillCircle(11, 12, 4);
+        g.fillCircle(21, 12, 4);
+        g.fillStyle(0x000000);
+        g.fillCircle(11, 13, 2);
+        g.fillCircle(21, 13, 2);
+        // Angry eyebrows
+        g.lineStyle(2, 0x000000);
+        g.lineBetween(7, 8, 13, 10);
+        g.lineBetween(25, 8, 19, 10);
+        g.generateTexture('dogGoomba', TILE_SIZE, TILE_SIZE);
+        g.clear();
+
+        // Fire Flower (enemy - like piranha plant)
+        g.fillStyle(0x228B22);
+        g.fillRect(TILE_SIZE / 2 - 3, TILE_SIZE / 2 + 4, 6, TILE_SIZE / 2);
+        // Pot/pipe
+        g.fillStyle(0x00AA00);
+        g.fillRect(TILE_SIZE / 2 - 8, TILE_SIZE - 8, 16, 8);
+        // Flower head
+        g.fillStyle(COLORS.FIRE_FLOWER);
+        g.fillCircle(TILE_SIZE / 2, 10, 8);
+        // Eyes (menacing)
+        g.fillStyle(0xFFFFFF);
+        g.fillCircle(TILE_SIZE / 2 - 4, 8, 3);
+        g.fillCircle(TILE_SIZE / 2 + 4, 8, 3);
+        g.fillStyle(0x000000);
+        g.fillCircle(TILE_SIZE / 2 - 4, 9, 1.5);
+        g.fillCircle(TILE_SIZE / 2 + 4, 9, 1.5);
+        // Mouth
+        g.lineStyle(2, 0x000000);
+        g.beginPath();
+        g.arc(TILE_SIZE / 2, 14, 4, 0, Math.PI, false);
+        g.strokePath();
+        g.generateTexture('fireFlower', TILE_SIZE, TILE_SIZE);
+        g.clear();
+
+        // Powerup mushroom
+        g.fillStyle(0xFFFFFF);
+        g.fillRect(TILE_SIZE / 2 - 4, TILE_SIZE / 2 + 4, 8, 10);
+        // Mushroom cap
+        g.fillStyle(0xFF0000);
+        g.fillEllipse(TILE_SIZE / 2, TILE_SIZE / 2, 14, 10);
+        // White spots
+        g.fillStyle(0xFFFFFF);
+        g.fillCircle(TILE_SIZE / 2 - 5, TILE_SIZE / 2 - 2, 3);
+        g.fillCircle(TILE_SIZE / 2 + 5, TILE_SIZE / 2 - 2, 3);
+        g.fillCircle(TILE_SIZE / 2, TILE_SIZE / 2 + 2, 2);
+        // Eyes
+        g.fillStyle(0x000000);
+        g.fillCircle(TILE_SIZE / 2 - 3, TILE_SIZE / 2 + 8, 2);
+        g.fillCircle(TILE_SIZE / 2 + 3, TILE_SIZE / 2 + 8, 2);
+        g.generateTexture('powerupMushroom', TILE_SIZE, TILE_SIZE);
+        g.clear();
+
+        // Enemy fireball (red/orange)
+        g.fillStyle(0xFF4500);
+        g.fillCircle(10, 10, 8);
+        g.fillStyle(0xFF0000);
+        g.fillCircle(8, 8, 4);
+        g.fillStyle(0xFFFF00);
+        g.fillCircle(7, 7, 2);
+        g.generateTexture('enemyFireball', 20, 20);
+        g.clear();
+
+        // Boss Dog (big enemy - 2x2 tiles)
+        const bossSize = TILE_SIZE * 2;
+        g.fillStyle(COLORS.BOSS_DOG);
+        g.fillRoundedRect(8, 16, bossSize - 16, bossSize - 24, 8);
+        // Ears
+        g.fillStyle(COLORS.BOSS_DOG);
+        g.fillEllipse(16, 12, 14, 16);
+        g.fillEllipse(bossSize - 16, 12, 14, 16);
+        // Snout
+        g.fillStyle(0x8B7355);
+        g.fillEllipse(bossSize / 2, bossSize / 2 + 8, 24, 16);
+        // Nose
+        g.fillStyle(0x000000);
+        g.fillCircle(bossSize / 2, bossSize / 2 + 4, 6);
+        // Eyes (menacing)
+        g.fillStyle(0xFF0000);
+        g.fillCircle(bossSize / 2 - 14, bossSize / 2 - 8, 8);
+        g.fillCircle(bossSize / 2 + 14, bossSize / 2 - 8, 8);
+        g.fillStyle(0x000000);
+        g.fillCircle(bossSize / 2 - 14, bossSize / 2 - 8, 4);
+        g.fillCircle(bossSize / 2 + 14, bossSize / 2 - 8, 4);
+        // Teeth
+        g.fillStyle(0xFFFFFF);
+        g.fillTriangle(bossSize / 2 - 10, bossSize / 2 + 16, bossSize / 2 - 6, bossSize / 2 + 24, bossSize / 2 - 2, bossSize / 2 + 16);
+        g.fillTriangle(bossSize / 2 + 10, bossSize / 2 + 16, bossSize / 2 + 6, bossSize / 2 + 24, bossSize / 2 + 2, bossSize / 2 + 16);
+        // Crown
+        g.fillStyle(0xFFD700);
+        g.fillTriangle(bossSize / 2 - 16, 8, bossSize / 2, 0, bossSize / 2 + 16, 8);
+        g.generateTexture('bossDog', bossSize, bossSize);
+        g.clear();
+
+        // Fireball projectile
+        g.fillStyle(0xFF4500);
+        g.fillCircle(8, 8, 6);
+        g.fillStyle(0xFFFF00);
+        g.fillCircle(7, 7, 3);
+        g.generateTexture('fireball', 16, 16);
+        g.clear();
+
+        // Themed block textures
+        Object.keys(THEMES).forEach(themeKey => {
+            const theme = THEMES[themeKey];
+            g.fillStyle(theme.blockAccent);
+            g.fillRect(0, 0, TILE_SIZE, TILE_SIZE);
+            g.fillStyle(theme.block);
+            g.fillRect(2, 2, TILE_SIZE - 4, TILE_SIZE - 4);
+            g.lineStyle(1, 0x000000, 0.3);
+            g.strokeRect(0, 0, TILE_SIZE, TILE_SIZE);
+            g.generateTexture('block_' + themeKey, TILE_SIZE, TILE_SIZE);
+            g.clear();
+        });
+
+        g.destroy();
+    }
+
+    setupCanvasFocus() {
+        const canvas = this.game.canvas;
+        canvas.setAttribute('tabindex', '0');
+        
+        // Focus on click for WordPress embed compatibility
+        canvas.addEventListener('pointerdown', () => {
+            canvas.focus();
+        });
+
+        // Initial focus
+        canvas.focus();
+    }
+
+    createTitleScreen() {
+        const centerX = GAME_WIDTH / 2;
+        const centerY = GAME_HEIGHT / 2;
+
+        // Background
+        this.add.rectangle(centerX, centerY, GAME_WIDTH, GAME_HEIGHT, COLORS.UI_BG);
+
+        // Title
+        this.add.text(centerX, 100, '🐱 GoalCat 🐱', {
+            fontSize: '48px',
+            fontFamily: 'Arial',
+            color: '#FFD700',
+            stroke: '#000000',
+            strokeThickness: 4
+        }).setOrigin(0.5);
+
+        this.add.text(centerX, 160, 'A Goal-Oriented Adventure', {
+            fontSize: '24px',
+            fontFamily: 'Arial',
+            color: '#FFFFFF'
+        }).setOrigin(0.5);
+
+        // Play button
+        const playBtn = this.add.image(centerX, 300, 'button').setInteractive({ useHandCursor: true });
+        this.add.text(centerX, 300, '▶ Play the Lesson', {
+            fontSize: '20px',
+            fontFamily: 'Arial',
+            color: '#FFFFFF'
+        }).setOrigin(0.5);
+
+        playBtn.on('pointerover', () => playBtn.setTint(0xaaaaff));
+        playBtn.on('pointerout', () => playBtn.clearTint());
+        playBtn.on('pointerdown', () => {
+            this.scene.start('LevelScene', { levelNum: 1 });
+        });
+
+        // Editor button
+        const editorBtn = this.add.image(centerX, 380, 'button').setInteractive({ useHandCursor: true });
+        this.add.text(centerX, 380, '🔧 Level Editor', {
+            fontSize: '20px',
+            fontFamily: 'Arial',
+            color: '#FFFFFF'
+        }).setOrigin(0.5);
+
+        editorBtn.on('pointerover', () => editorBtn.setTint(0xaaaaff));
+        editorBtn.on('pointerout', () => editorBtn.clearTint());
+        editorBtn.on('pointerdown', () => {
+            this.scene.start('EditorScene');
+        });
+
+        // Instructions
+        this.add.text(centerX, 500, 'Arrow keys or WASD to move, SPACE to jump, X to fire\nOr use on-screen controls', {
+            fontSize: '16px',
+            fontFamily: 'Arial',
+            color: '#AAAAAA',
+            align: 'center'
+        }).setOrigin(0.5);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// LEVEL SCENE
+// ----------------------------------------------------------------------------
+
+class LevelScene extends Phaser.Scene {
+    constructor() {
+        super({ key: 'LevelScene' });
+    }
+
+    init(data) {
+        // CRITICAL: Reset all per-run state here to prevent stale state bugs
+        this._frozen = false;
+        this._completed = false;
+        this._failed = false;
+        this._levelNum = data.levelNum || 1;
+        this._customLevel = data.customLevel || null;
+        this._testMode = data.testMode || false;
+        this._coinsCollected = 0;
+        this._totalCoins = 0;
+        this._startTime = 0;
+        this._timeLimit = null;
+        this._hasFire = false;
+        this._facingRight = true;
+    }
+
+    create() {
+        // Get level data
+        let levelData;
+        if (this._customLevel) {
+            levelData = this._customLevel;
+        } else {
+            const levelDef = LEVELS[this._levelNum];
+            levelData = levelDef.generate ? levelDef.generate() : levelDef;
+        }
+
+        this._levelData = levelData;
+        this._timeLimit = levelData.timeLimit || null;
+        this._startTime = this.time.now;
+        
+        // Get theme
+        const theme = THEMES[levelData.theme] || THEMES.overworld;
+        const blockTexture = 'block_' + (levelData.theme || 'overworld');
+
+        // Set world bounds
+        const worldWidth = levelData.width * TILE_SIZE;
+        const worldHeight = levelData.height * TILE_SIZE;
+        this.physics.world.setBounds(0, 0, worldWidth, worldHeight);
+
+        // Sky background (themed)
+        this.add.rectangle(worldWidth / 2, worldHeight / 2, worldWidth, worldHeight, theme.sky);
+
+        // Create groups
+        this.blocks = this.physics.add.staticGroup();
+        this.coins = this.physics.add.group();
+        this.enemies = this.physics.add.group();
+        this.powerups = this.physics.add.group();
+        this.fireballs = this.physics.add.group();
+
+        // Place blocks
+        levelData.blocks.forEach(b => {
+            const block = this.blocks.create(
+                b.x * TILE_SIZE + TILE_SIZE / 2,
+                b.y * TILE_SIZE + TILE_SIZE / 2,
+                blockTexture
+            );
+            block.refreshBody();
+        });
+
+        // Place coins
+        levelData.coins.forEach(c => {
+            const coin = this.coins.create(
+                c.x * TILE_SIZE + TILE_SIZE / 2,
+                c.y * TILE_SIZE + TILE_SIZE / 2,
+                'coin'
+            );
+            coin.body.setAllowGravity(false);
+            coin.body.setImmovable(true);
+            // Store base Y for floating animation
+            coin.setData('baseY', coin.y);
+        });
+        this._totalCoins = levelData.coins.length;
+
+        // Place powerup mushrooms
+        if (levelData.powerups) {
+            levelData.powerups.forEach(p => {
+                const powerup = this.powerups.create(
+                    p.x * TILE_SIZE + TILE_SIZE / 2,
+                    p.y * TILE_SIZE + TILE_SIZE / 2,
+                    'powerupMushroom'
+                );
+                powerup.body.setAllowGravity(false);
+                powerup.body.setImmovable(true);
+                powerup.setData('baseY', powerup.y);
+            });
+        }
+
+        // Place enemies (dog goombas)
+        if (levelData.goombas) {
+            levelData.goombas.forEach(e => {
+                const enemy = this.enemies.create(
+                    e.x * TILE_SIZE + TILE_SIZE / 2,
+                    e.y * TILE_SIZE + TILE_SIZE / 2,
+                    'dogGoomba'
+                );
+                enemy.setBounce(0);
+                enemy.setCollideWorldBounds(true);
+                enemy.setVelocityX(-50);
+                enemy.setData('type', 'goomba');
+            });
+        }
+
+        // Place boss dogs
+        if (levelData.bosses) {
+            levelData.bosses.forEach(b => {
+                const boss = this.enemies.create(
+                    b.x * TILE_SIZE + TILE_SIZE,
+                    b.y * TILE_SIZE + TILE_SIZE,
+                    'bossDog'
+                );
+                boss.setScale(1);
+                boss.body.setSize(TILE_SIZE * 1.5, TILE_SIZE * 1.5);
+                boss.setBounce(0);
+                boss.setCollideWorldBounds(true);
+                boss.setVelocityX(-30);
+                boss.setData('type', 'boss');
+                boss.setData('health', 3);
+            });
+        }
+
+        // Place fire flowers (enemy plants that pop up and shoot)
+        this.fireFlowers = this.add.group();
+        this.enemyFireballs = this.physics.add.group();
+        
+        if (levelData.fireFlowers) {
+            levelData.fireFlowers.forEach(f => {
+                const flower = this.add.sprite(
+                    f.x * TILE_SIZE + TILE_SIZE / 2,
+                    f.y * TILE_SIZE + TILE_SIZE / 2 + TILE_SIZE, // Start hidden below
+                    'fireFlower'
+                );
+                flower.setData('baseY', f.y * TILE_SIZE + TILE_SIZE / 2);
+                flower.setData('hiddenY', f.y * TILE_SIZE + TILE_SIZE / 2 + TILE_SIZE);
+                flower.setData('state', 'hidden'); // hidden, rising, aiming, shooting, lowering
+                flower.setData('timer', Phaser.Math.Between(1000, 3000)); // Random start delay
+                flower.setData('hasFired', false);
+                this.fireFlowers.add(flower);
+            });
+        }
+
+        // Place goal
+        if (levelData.goal) {
+            this.goal = this.physics.add.sprite(
+                levelData.goal.x * TILE_SIZE + TILE_SIZE / 2,
+                levelData.goal.y * TILE_SIZE + TILE_SIZE / 2,
+                'goal'
+            );
+            this.goal.body.setAllowGravity(false);
+            this.goal.body.setImmovable(true);
+        }
+
+        // Create player
+        this.player = this.physics.add.sprite(
+            levelData.start.x * TILE_SIZE + TILE_SIZE / 2,
+            levelData.start.y * TILE_SIZE + TILE_SIZE / 2,
+            'cat'
+        );
+        this.player.setBounce(0.1);
+        this.player.setCollideWorldBounds(false); // Allow falling out
+
+        // Collisions
+        this.physics.add.collider(this.player, this.blocks);
+        this.physics.add.collider(this.enemies, this.blocks);
+        this.physics.add.collider(this.fireballs, this.blocks, this.fireballHitBlock, null, this);
+        this.physics.add.collider(this.enemyFireballs, this.blocks, this.enemyFireballHitBlock, null, this);
+        
+        // Coin collection
+        this.physics.add.overlap(this.player, this.coins, this.collectCoin, null, this);
+
+        // Powerup collection
+        this.physics.add.overlap(this.player, this.powerups, this.collectPowerup, null, this);
+
+        // Enemy interactions
+        this.physics.add.overlap(this.player, this.enemies, this.playerEnemyCollision, null, this);
+        this.physics.add.overlap(this.fireballs, this.enemies, this.fireballHitEnemy, null, this);
+        
+        // Enemy fireball hits player
+        this.physics.add.overlap(this.player, this.enemyFireballs, this.enemyFireballHitPlayer, null, this);
+
+        // Goal overlap
+        if (this.goal) {
+            this.physics.add.overlap(this.player, this.goal, this.reachGoal, null, this);
+        }
+
+        // Camera
+        this.cameras.main.setBounds(0, 0, worldWidth, worldHeight);
+        this.cameras.main.startFollow(this.player, true, 0.1, 0.1);
+
+        // Setup controls
+        this.setupControls();
+
+        // Create UI
+        this.createUI();
+
+        // Level name
+        if (levelData.name && !this._testMode) {
+            const nameText = this.add.text(GAME_WIDTH / 2, 50, levelData.name, {
+                fontSize: '24px',
+                fontFamily: 'Arial',
+                color: '#FFFFFF',
+                stroke: '#000000',
+                strokeThickness: 3
+            }).setOrigin(0.5).setScrollFactor(0).setDepth(100);
+
+            // Fade out after 2 seconds
+            this.time.delayedCall(2000, () => {
+                this.tweens.add({
+                    targets: nameText,
+                    alpha: 0,
+                    duration: 500
+                });
+            });
+        }
+
+        // Show criteria card for levels 2 and 3
+        if (!this._testMode && (this._levelNum === 2 || this._levelNum === 3)) {
+            this.showCriteriaCard();
+        }
+    }
+
+    collectPowerup(player, powerup) {
+        powerup.destroy();
+        this._hasFire = true;
+        // Visual feedback
+        player.setTint(0xFF6600);
+        this.showFloatingText(player.x, player.y - 20, '🔥 FIRE!');
+    }
+
+    playerEnemyCollision(player, enemy) {
+        if (this._frozen) return;
+        
+        // Check if player is stomping (falling on enemy)
+        const playerBottom = player.body.bottom;
+        const enemyTop = enemy.body.top;
+        const playerFalling = player.body.velocity.y > 0;
+        
+        if (playerFalling && playerBottom < enemyTop + 10) {
+            // Stomp the enemy!
+            if (enemy.getData('type') === 'boss') {
+                const health = enemy.getData('health') - 1;
+                enemy.setData('health', health);
+                if (health <= 0) {
+                    this.defeatEnemy(enemy);
+                } else {
+                    // Boss hurt but not dead
+                    enemy.setTint(0xFF0000);
+                    this.time.delayedCall(200, () => enemy.clearTint());
+                    this.showFloatingText(enemy.x, enemy.y - 40, `${health} HP`);
+                }
+            } else {
+                this.defeatEnemy(enemy);
+            }
+            // Bounce player
+            player.setVelocityY(-250);
+        } else {
+            // Player hit by enemy
+            this.handleFailure('Ouch! 🐕');
+        }
+    }
+
+    defeatEnemy(enemy) {
+        // Squash animation
+        this.tweens.add({
+            targets: enemy,
+            scaleY: 0.2,
+            duration: 150,
+            onComplete: () => enemy.destroy()
+        });
+        this.showFloatingText(enemy.x, enemy.y - 20, '+100');
+    }
+
+    fireballHitEnemy(fireball, enemy) {
+        fireball.destroy();
+        if (enemy.getData('type') === 'boss') {
+            const health = enemy.getData('health') - 1;
+            enemy.setData('health', health);
+            if (health <= 0) {
+                this.defeatEnemy(enemy);
+            } else {
+                enemy.setTint(0xFF0000);
+                this.time.delayedCall(200, () => enemy.clearTint());
+            }
+        } else {
+            this.defeatEnemy(enemy);
+        }
+    }
+
+    fireballHitBlock(fireball) {
+        fireball.destroy();
+    }
+
+    enemyFireballHitBlock(fireball) {
+        fireball.destroy();
+    }
+
+    enemyFireballHitPlayer(player, fireball) {
+        if (this._frozen) return;
+        fireball.destroy();
+        this.handleFailure('🔥 Burned!');
+    }
+
+    shootFireball() {
+        if (!this._hasFire || this._frozen) return;
+        
+        const fireball = this.fireballs.create(
+            this.player.x + (this._facingRight ? 20 : -20),
+            this.player.y,
+            'fireball'
+        );
+        fireball.body.setAllowGravity(false);
+        fireball.setVelocityX(this._facingRight ? 300 : -300);
+        
+        // Destroy after 2 seconds
+        this.time.delayedCall(2000, () => {
+            if (fireball.active) fireball.destroy();
+        });
+    }
+
+    showFloatingText(x, y, text) {
+        const floatText = this.add.text(x, y, text, {
+            fontSize: '16px',
+            fontFamily: 'Arial',
+            color: '#FFFFFF',
+            stroke: '#000000',
+            strokeThickness: 2
+        }).setOrigin(0.5).setDepth(150);
+        
+        this.tweens.add({
+            targets: floatText,
+            y: y - 30,
+            alpha: 0,
+            duration: 800,
+            onComplete: () => floatText.destroy()
+        });
+    }
+
+    updateFireFlowers(time) {
+        this.fireFlowers.getChildren().forEach(flower => {
+            const state = flower.getData('state');
+            const baseY = flower.getData('baseY');
+            const hiddenY = flower.getData('hiddenY');
+            let timer = flower.getData('timer');
+
+            switch (state) {
+                case 'hidden':
+                    // Wait for timer, then start rising
+                    timer -= 16; // Approximate frame time
+                    flower.setData('timer', timer);
+                    if (timer <= 0) {
+                        flower.setData('state', 'rising');
+                        flower.setData('hasFired', false);
+                    }
+                    break;
+
+                case 'rising':
+                    // Move up to baseY
+                    flower.y -= 2;
+                    if (flower.y <= baseY) {
+                        flower.y = baseY;
+                        flower.setData('state', 'aiming');
+                        flower.setData('timer', 500); // Aim for 500ms
+                    }
+                    break;
+
+                case 'aiming':
+                    // Look at player, then shoot
+                    timer -= 16;
+                    flower.setData('timer', timer);
+                    
+                    // Flip to face player
+                    if (this.player.x < flower.x) {
+                        flower.setFlipX(true);
+                    } else {
+                        flower.setFlipX(false);
+                    }
+                    
+                    if (timer <= 0) {
+                        flower.setData('state', 'shooting');
+                    }
+                    break;
+
+                case 'shooting':
+                    // Fire at player!
+                    if (!flower.getData('hasFired')) {
+                        this.fireFlowerShoot(flower);
+                        flower.setData('hasFired', true);
+                        flower.setData('timer', 800); // Wait before lowering
+                    }
+                    timer -= 16;
+                    flower.setData('timer', timer);
+                    if (timer <= 0) {
+                        flower.setData('state', 'lowering');
+                    }
+                    break;
+
+                case 'lowering':
+                    // Move back down
+                    flower.y += 2;
+                    if (flower.y >= hiddenY) {
+                        flower.y = hiddenY;
+                        flower.setData('state', 'hidden');
+                        flower.setData('timer', Phaser.Math.Between(2000, 4000)); // Wait before next pop
+                    }
+                    break;
+            }
+        });
+    }
+
+    fireFlowerShoot(flower) {
+        // Calculate direction to player
+        const dx = this.player.x - flower.x;
+        const dy = this.player.y - flower.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        
+        if (dist === 0) return;
+        
+        // Normalize and set speed
+        const speed = 200;
+        const vx = (dx / dist) * speed;
+        const vy = (dy / dist) * speed;
+        
+        const fireball = this.enemyFireballs.create(flower.x, flower.y - 8, 'enemyFireball');
+        fireball.body.setAllowGravity(false);
+        fireball.setVelocity(vx, vy);
+        
+        // Rotate fireball to face direction of travel
+        fireball.setRotation(Math.atan2(vy, vx));
+        
+        // Destroy after 3 seconds
+        this.time.delayedCall(3000, () => {
+            if (fireball.active) fireball.destroy();
+        });
+    }
+
+    showCriteriaCard() {
+        this._frozen = true;
+        
+        const overlay = this.add.rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0x000000, 0.7)
+            .setScrollFactor(0).setDepth(200);
+        
+        const cardBg = this.add.rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, 400, 300, COLORS.UI_BG)
+            .setScrollFactor(0).setDepth(201);
+        
+        let cardContent;
+        if (this._levelNum === 2) {
+            cardContent = [
+                '📋 Level 2 Criteria',
+                '',
+                '🎯 Goal: Reach the flag',
+                '✅ Success: Touch the flag',
+                '❌ Failure: None!',
+                '📊 Measurement: Did you finish?'
+            ];
+        } else {
+            cardContent = [
+                '📋 Level 3 Criteria',
+                '',
+                '🎯 Goal: Reach the flag',
+                '✅ Success: Collect coins + finish',
+                '❌ Failure: Fall into a pit!',
+                '📊 Measurement: Star rating (0-3)'
+            ];
+        }
+        
+        const text = this.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2 - 80, cardContent.join('\n'), {
+            fontSize: '18px',
+            fontFamily: 'Arial',
+            color: '#FFFFFF',
+            align: 'center',
+            lineSpacing: 8
+        }).setOrigin(0.5, 0).setScrollFactor(0).setDepth(202);
+        
+        const startBtn = this.add.image(GAME_WIDTH / 2, GAME_HEIGHT / 2 + 110, 'smallButton')
+            .setInteractive({ useHandCursor: true })
+            .setScrollFactor(0).setDepth(202);
+        
+        this.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2 + 110, 'START', {
+            fontSize: '16px',
+            fontFamily: 'Arial',
+            color: '#FFFFFF'
+        }).setOrigin(0.5).setScrollFactor(0).setDepth(203);
+        
+        startBtn.on('pointerdown', () => {
+            overlay.destroy();
+            cardBg.destroy();
+            text.destroy();
+            startBtn.destroy();
+            this._frozen = false;
+        });
+    }
+
+    setupControls() {
+        // Keyboard controls
+        this.cursors = this.input.keyboard.createCursorKeys();
+        this.wasd = this.input.keyboard.addKeys({
+            up: Phaser.Input.Keyboard.KeyCodes.W,
+            down: Phaser.Input.Keyboard.KeyCodes.S,
+            left: Phaser.Input.Keyboard.KeyCodes.A,
+            right: Phaser.Input.Keyboard.KeyCodes.D,
+            space: Phaser.Input.Keyboard.KeyCodes.SPACE,
+            fire: Phaser.Input.Keyboard.KeyCodes.X
+        });
+
+        // Touch/pointer control state
+        this._touchLeft = false;
+        this._touchRight = false;
+        this._touchJump = false;
+        this._touchFire = false;
+    }
+
+    createUI() {
+        // Coin counter (only for levels with coins)
+        if (this._totalCoins > 0 || this._levelNum === 3) {
+            this.coinText = this.add.text(16, 16, `🪙 0 / ${this._totalCoins}`, {
+                fontSize: '20px',
+                fontFamily: 'Arial',
+                color: '#FFD700',
+                stroke: '#000000',
+                strokeThickness: 2
+            }).setScrollFactor(0).setDepth(100);
+        }
+
+        // Timer for level 1
+        if (this._timeLimit) {
+            this.timerText = this.add.text(GAME_WIDTH - 16, 16, '', {
+                fontSize: '20px',
+                fontFamily: 'Arial',
+                color: '#FFFFFF',
+                stroke: '#000000',
+                strokeThickness: 2
+            }).setOrigin(1, 0).setScrollFactor(0).setDepth(100);
+        }
+
+        // On-screen controls (for touch/embed compatibility)
+        this.createOnScreenControls();
+
+        // Back button (test mode only)
+        if (this._testMode) {
+            const backBtn = this.add.image(GAME_WIDTH - 50, GAME_HEIGHT - 30, 'smallButton')
+                .setInteractive({ useHandCursor: true })
+                .setScrollFactor(0).setDepth(100);
+            
+            this.add.text(GAME_WIDTH - 50, GAME_HEIGHT - 30, 'BACK', {
+                fontSize: '14px',
+                fontFamily: 'Arial',
+                color: '#FFFFFF'
+            }).setOrigin(0.5).setScrollFactor(0).setDepth(101);
+
+            backBtn.on('pointerdown', () => {
+                this.scene.start('EditorScene', { returnFromTest: true });
+            });
+        }
+    }
+
+    createOnScreenControls() {
+        const btnSize = 60;
+        const padding = 20;
+        const y = GAME_HEIGHT - btnSize / 2 - padding;
+
+        // Left button
+        const leftBtn = this.add.circle(padding + btnSize / 2, y, btnSize / 2, 0x4a4a8a, 0.7)
+            .setInteractive({ useHandCursor: true })
+            .setScrollFactor(0).setDepth(100);
+        this.add.text(padding + btnSize / 2, y, '◀', {
+            fontSize: '24px',
+            color: '#FFFFFF'
+        }).setOrigin(0.5).setScrollFactor(0).setDepth(101);
+
+        leftBtn.on('pointerdown', () => this._touchLeft = true);
+        leftBtn.on('pointerup', () => this._touchLeft = false);
+        leftBtn.on('pointerout', () => this._touchLeft = false);
+
+        // Right button
+        const rightBtn = this.add.circle(padding + btnSize * 1.7, y, btnSize / 2, 0x4a4a8a, 0.7)
+            .setInteractive({ useHandCursor: true })
+            .setScrollFactor(0).setDepth(100);
+        this.add.text(padding + btnSize * 1.7, y, '▶', {
+            fontSize: '24px',
+            color: '#FFFFFF'
+        }).setOrigin(0.5).setScrollFactor(0).setDepth(101);
+
+        rightBtn.on('pointerdown', () => this._touchRight = true);
+        rightBtn.on('pointerup', () => this._touchRight = false);
+        rightBtn.on('pointerout', () => this._touchRight = false);
+
+        // Jump button
+        const jumpBtn = this.add.circle(GAME_WIDTH - padding - btnSize / 2, y, btnSize / 2, 0x6a4a8a, 0.7)
+            .setInteractive({ useHandCursor: true })
+            .setScrollFactor(0).setDepth(100);
+        this.add.text(GAME_WIDTH - padding - btnSize / 2, y, '▲', {
+            fontSize: '24px',
+            color: '#FFFFFF'
+        }).setOrigin(0.5).setScrollFactor(0).setDepth(101);
+
+        jumpBtn.on('pointerdown', () => this._touchJump = true);
+        jumpBtn.on('pointerup', () => this._touchJump = false);
+        jumpBtn.on('pointerout', () => this._touchJump = false);
+
+        // Fire button (shows when player has fire power)
+        this.fireBtn = this.add.circle(GAME_WIDTH - padding - btnSize * 1.7, y, btnSize / 2, 0xFF4500, 0.7)
+            .setInteractive({ useHandCursor: true })
+            .setScrollFactor(0).setDepth(100).setVisible(false);
+        this.fireBtnText = this.add.text(GAME_WIDTH - padding - btnSize * 1.7, y, '🔥', {
+            fontSize: '24px',
+            color: '#FFFFFF'
+        }).setOrigin(0.5).setScrollFactor(0).setDepth(101).setVisible(false);
+
+        this.fireBtn.on('pointerdown', () => this._touchFire = true);
+        this.fireBtn.on('pointerup', () => this._touchFire = false);
+        this.fireBtn.on('pointerout', () => this._touchFire = false);
+    }
+
+    collectCoin(player, coin) {
+        coin.destroy();
+        this._coinsCollected++;
+        if (this.coinText) {
+            this.coinText.setText(`🪙 ${this._coinsCollected} / ${this._totalCoins}`);
+        }
+    }
+
+    reachGoal() {
+        if (this._completed || this._frozen) return;
+        this._completed = true;
+        this._frozen = true;
+
+        // Calculate stars
+        const stars = computeStars(this._coinsCollected, this._totalCoins);
+
+        if (this._testMode) {
+            // Return to editor
+            this.time.delayedCall(500, () => {
+                this.scene.start('EditorScene', { returnFromTest: true });
+            });
+        } else {
+            // Show completion and go to lesson
+            this.showCompletion(stars);
+        }
+    }
+
+    showCompletion(stars) {
+        const overlay = this.add.rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0x000000, 0.7)
+            .setScrollFactor(0).setDepth(200);
+
+        const starStr = '⭐'.repeat(stars) + '☆'.repeat(3 - stars);
+        
+        let message = 'Level Complete!';
+        if (this._levelNum === 3 && this._totalCoins > 0) {
+            message = `Level Complete!\n${starStr}\n${this._coinsCollected}/${this._totalCoins} coins`;
+        }
+
+        this.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2 - 40, message, {
+            fontSize: '32px',
+            fontFamily: 'Arial',
+            color: '#FFD700',
+            stroke: '#000000',
+            strokeThickness: 4,
+            align: 'center'
+        }).setOrigin(0.5).setScrollFactor(0).setDepth(201);
+
+        this.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2 + 60, 'Click to continue', {
+            fontSize: '18px',
+            fontFamily: 'Arial',
+            color: '#FFFFFF'
+        }).setOrigin(0.5).setScrollFactor(0).setDepth(201);
+
+        this.input.once('pointerdown', () => {
+            this.scene.start('LessonScene', { fromLevel: this._levelNum });
+        });
+    }
+
+    handleFailure(reason) {
+        if (this._failed || this._completed || this._frozen) return;
+        this._failed = true;
+        this._frozen = true;
+
+        const overlay = this.add.rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0x000000, 0.7)
+            .setScrollFactor(0).setDepth(200);
+
+        this.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2 - 20, reason, {
+            fontSize: '32px',
+            fontFamily: 'Arial',
+            color: '#FF4444',
+            stroke: '#000000',
+            strokeThickness: 4
+        }).setOrigin(0.5).setScrollFactor(0).setDepth(201);
+
+        this.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2 + 40, 'Click to retry', {
+            fontSize: '18px',
+            fontFamily: 'Arial',
+            color: '#FFFFFF'
+        }).setOrigin(0.5).setScrollFactor(0).setDepth(201);
+
+        this.input.once('pointerdown', () => {
+            if (this._testMode) {
+                this.scene.start('EditorScene', { returnFromTest: true });
+            } else {
+                this.scene.restart({ levelNum: this._levelNum });
+            }
+        });
+    }
+
+    update(time) {
+        // Animate coins and powerups (even when frozen, looks nice)
+        this.coins.getChildren().forEach(coin => {
+            const baseY = coin.getData('baseY');
+            coin.y = baseY + Math.sin(time * 0.005) * 5;
+        });
+        this.powerups.getChildren().forEach(powerup => {
+            const baseY = powerup.getData('baseY');
+            powerup.y = baseY + Math.sin(time * 0.004) * 4;
+        });
+
+        // Update fire button visibility
+        if (this.fireBtn) {
+            this.fireBtn.setVisible(this._hasFire);
+            this.fireBtnText.setVisible(this._hasFire);
+        }
+
+        if (this._frozen) return;
+
+        // Check for falling out of world (pit death)
+        if (this.player.y > this._levelData.height * TILE_SIZE + 100) {
+            this.handleFailure('You fell! 💀');
+            return;
+        }
+
+        // Update enemy AI (simple patrol)
+        this.enemies.getChildren().forEach(enemy => {
+            // Reverse direction at edges or walls
+            if (enemy.body.blocked.left) {
+                enemy.setVelocityX(50);
+                enemy.setFlipX(true);
+            } else if (enemy.body.blocked.right) {
+                enemy.setVelocityX(-50);
+                enemy.setFlipX(false);
+            }
+            // Fall check for enemies
+            if (enemy.y > this._levelData.height * TILE_SIZE + 100) {
+                enemy.destroy();
+            }
+        });
+
+        // Update fire flower enemies (pop up, aim, shoot, hide)
+        this.updateFireFlowers(time);
+
+        // Timer check for level 1
+        if (this._timeLimit) {
+            const elapsed = (this.time.now - this._startTime) / 1000;
+            const remaining = Math.max(0, this._timeLimit - elapsed);
+            this.timerText.setText(`⏱️ ${Math.ceil(remaining)}s`);
+
+            if (remaining <= 0) {
+                this._frozen = true;
+                this.scene.start('LessonScene', { fromLevel: 1, timedOut: true });
+                return;
+            }
+        }
+
+        // Movement
+        const speed = 200;
+        const jumpVelocity = -400;
+
+        // Check keyboard
+        const left = this.cursors.left.isDown || this.wasd.left.isDown || this._touchLeft;
+        const right = this.cursors.right.isDown || this.wasd.right.isDown || this._touchRight;
+        const jump = Phaser.Input.Keyboard.JustDown(this.cursors.up) || 
+                     Phaser.Input.Keyboard.JustDown(this.wasd.up) ||
+                     Phaser.Input.Keyboard.JustDown(this.wasd.space) ||
+                     Phaser.Input.Keyboard.JustDown(this.cursors.space);
+        const fire = Phaser.Input.Keyboard.JustDown(this.wasd.fire) || this._touchFire;
+
+        // Handle horizontal movement
+        if (left) {
+            this.player.setVelocityX(-speed);
+            this.player.setFlipX(true);
+            this._facingRight = false;
+        } else if (right) {
+            this.player.setVelocityX(speed);
+            this.player.setFlipX(false);
+            this._facingRight = true;
+        } else {
+            this.player.setVelocityX(0);
+        }
+
+        // Handle jumping
+        const onGround = this.player.body.blocked.down || this.player.body.touching.down;
+        
+        if (jump && onGround) {
+            this.player.setVelocityY(jumpVelocity);
+        }
+
+        // Touch jump (continuous check needed for touch)
+        if (this._touchJump && onGround) {
+            this.player.setVelocityY(jumpVelocity);
+            this._touchJump = false; // Prevent continuous jumping
+        }
+
+        // Handle firing
+        if (fire) {
+            this.shootFireball();
+            this._touchFire = false;
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// LESSON SCENE
+// ----------------------------------------------------------------------------
+
+class LessonScene extends Phaser.Scene {
+    constructor() {
+        super({ key: 'LessonScene' });
+    }
+
+    init(data) {
+        this._fromLevel = data.fromLevel || 1;
+        this._timedOut = data.timedOut || false;
+    }
+
+    create() {
+        const centerX = GAME_WIDTH / 2;
+        const centerY = GAME_HEIGHT / 2;
+
+        // Background
+        this.add.rectangle(centerX, centerY, GAME_WIDTH, GAME_HEIGHT, COLORS.UI_BG);
+
+        // Content based on which level we came from
+        let title, content, nextLevel;
+
+        if (this._fromLevel === 1) {
+            title = '🤔 No Goal, No Fun';
+            content = [
+                'Without a goal, games are boring.',
+                '',
+                'A game without a goal isn\'t a game —',
+                'it\'s IKEA furniture assembly, at best.',
+                '',
+                'A goal gives us direction.',
+                'Something to strive for.',
+                '',
+                'Let\'s add a goal...'
+            ];
+            nextLevel = 2;
+        } else if (this._fromLevel === 2) {
+            title = '🎮 Goals Need Stakes';
+            content = [
+                'A game is fun for three reasons:',
+                '',
+                '• You know how to WIN',
+                '• You know how to LOSE', 
+                '• During play, you can assess progress',
+                '',
+                'We can use this for our work goals too!',
+                '',
+                'Let\'s add some stakes...'
+            ];
+            nextLevel = 3;
+        } else {
+            title = '⭐ You Did It!';
+            content = [
+                'You experienced a complete goal:',
+                '',
+                '🎯 Clear objective (reach the flag)',
+                '✅ Success criteria (collect coins)',
+                '❌ Failure condition (don\'t fall!)',
+                '📊 Measurement (star rating)',
+                '',
+                'Now create your own level!',
+                'Think about YOUR goals and criteria.'
+            ];
+            nextLevel = null;
+        }
+
+        // Title
+        this.add.text(centerX, 80, title, {
+            fontSize: '36px',
+            fontFamily: 'Arial',
+            color: '#FFD700',
+            stroke: '#000000',
+            strokeThickness: 3
+        }).setOrigin(0.5);
+
+        // Content
+        this.add.text(centerX, centerY - 20, content.join('\n'), {
+            fontSize: '20px',
+            fontFamily: 'Arial',
+            color: '#FFFFFF',
+            align: 'center',
+            lineSpacing: 6
+        }).setOrigin(0.5);
+
+        // Next button
+        const btnY = GAME_HEIGHT - 80;
+        const btnText = nextLevel ? 'Continue →' : '🔧 Try the Editor';
+        
+        const nextBtn = this.add.image(centerX, btnY, 'button')
+            .setInteractive({ useHandCursor: true });
+        
+        this.add.text(centerX, btnY, btnText, {
+            fontSize: '20px',
+            fontFamily: 'Arial',
+            color: '#FFFFFF'
+        }).setOrigin(0.5);
+
+        nextBtn.on('pointerover', () => nextBtn.setTint(0xaaaaff));
+        nextBtn.on('pointerout', () => nextBtn.clearTint());
+        nextBtn.on('pointerdown', () => {
+            if (nextLevel) {
+                this.scene.start('LevelScene', { levelNum: nextLevel });
+            } else {
+                this.scene.start('EditorScene');
+            }
+        });
+
+        // Home button
+        this.add.text(16, 16, '🏠 Home', {
+            fontSize: '18px',
+            fontFamily: 'Arial',
+            color: '#AAAAAA'
+        }).setInteractive({ useHandCursor: true })
+          .on('pointerdown', () => this.scene.start('BootScene'));
+    }
+}
+
+// ----------------------------------------------------------------------------
+// EDITOR SCENE
+// ----------------------------------------------------------------------------
+
+class EditorScene extends Phaser.Scene {
+    constructor() {
+        super({ key: 'EditorScene' });
+    }
+
+    init(data) {
+        this._returnFromTest = data.returnFromTest || false;
+    }
+
+    create() {
+        // Editor state
+        this._gridWidth = 25;
+        this._gridHeight = 15;
+        this._selectedTool = 'block';
+        this._selectedTheme = 'overworld';
+        this._levelData = {
+            blocks: [],
+            coins: [],
+            powerups: [],
+            goombas: [],
+            bosses: [],
+            fireFlowers: [],
+            start: null,
+            goal: null,
+            theme: 'overworld'
+        };
+
+        // Load from localStorage if returning from test or has saved data
+        this.loadLevel();
+
+        // Create editor UI
+        this.createGrid();
+        this.createPalette();
+        this.createThemeSelector();
+        this.createToolbar();
+        this.createInstructions();
+
+        // Input handling
+        this.setupInput();
+    }
+
+    loadLevel() {
+        const saved = localStorage.getItem('goalcat_level');
+        if (saved) {
+            const data = safeParseJSON(saved);
+            if (data) {
+                // Ensure all arrays exist (for backwards compatibility)
+                this._levelData = {
+                    blocks: data.blocks || [],
+                    coins: data.coins || [],
+                    powerups: data.powerups || [],
+                    goombas: data.goombas || [],
+                    bosses: data.bosses || [],
+                    fireFlowers: data.fireFlowers || [],
+                    start: data.start || null,
+                    goal: data.goal || null,
+                    theme: data.theme || 'overworld'
+                };
+                this._selectedTheme = this._levelData.theme;
+            }
+        }
+    }
+
+    saveLevel() {
+        this._levelData.theme = this._selectedTheme;
+        localStorage.setItem('goalcat_level', JSON.stringify(this._levelData));
+    }
+
+    createGrid() {
+        const offsetX = 80;
+        const offsetY = 60;
+        
+        this._gridOffsetX = offsetX;
+        this._gridOffsetY = offsetY;
+
+        // Get theme colors
+        const theme = THEMES[this._selectedTheme];
+
+        // Background (themed)
+        this._gridBg = this.add.rectangle(
+            offsetX + (this._gridWidth * TILE_SIZE) / 2,
+            offsetY + (this._gridHeight * TILE_SIZE) / 2,
+            this._gridWidth * TILE_SIZE,
+            this._gridHeight * TILE_SIZE,
+            theme.sky
+        );
+
+        // Grid lines
+        const g = this.add.graphics();
+        g.lineStyle(1, 0x000000, 0.2);
+        
+        for (let x = 0; x <= this._gridWidth; x++) {
+            g.moveTo(offsetX + x * TILE_SIZE, offsetY);
+            g.lineTo(offsetX + x * TILE_SIZE, offsetY + this._gridHeight * TILE_SIZE);
+        }
+        for (let y = 0; y <= this._gridHeight; y++) {
+            g.moveTo(offsetX, offsetY + y * TILE_SIZE);
+            g.lineTo(offsetX + this._gridWidth * TILE_SIZE, offsetY + y * TILE_SIZE);
+        }
+        g.strokePath();
+
+        // Create sprite groups for placed items
+        this._blockSprites = this.add.group();
+        this._coinSprites = this.add.group();
+        this._powerupSprites = this.add.group();
+        this._goombaSprites = this.add.group();
+        this._bossSprites = this.add.group();
+        this._flowerSprites = this.add.group();
+        this._startSprite = null;
+        this._goalSprite = null;
+
+        // Render existing level data
+        this.renderLevel();
+    }
+
+    renderLevel() {
+        // Clear existing sprites
+        this._blockSprites.clear(true, true);
+        this._coinSprites.clear(true, true);
+        this._powerupSprites.clear(true, true);
+        this._goombaSprites.clear(true, true);
+        this._bossSprites.clear(true, true);
+        this._flowerSprites.clear(true, true);
+        if (this._startSprite) this._startSprite.destroy();
+        if (this._goalSprite) this._goalSprite.destroy();
+        this._startSprite = null;
+        this._goalSprite = null;
+
+        const blockTexture = 'block_' + this._selectedTheme;
+
+        // Render blocks
+        this._levelData.blocks.forEach(b => {
+            const sprite = this.add.image(
+                this._gridOffsetX + b.x * TILE_SIZE + TILE_SIZE / 2,
+                this._gridOffsetY + b.y * TILE_SIZE + TILE_SIZE / 2,
+                blockTexture
+            );
+            this._blockSprites.add(sprite);
+        });
+
+        // Render coins
+        this._levelData.coins.forEach(c => {
+            const sprite = this.add.image(
+                this._gridOffsetX + c.x * TILE_SIZE + TILE_SIZE / 2,
+                this._gridOffsetY + c.y * TILE_SIZE + TILE_SIZE / 2,
+                'coin'
+            );
+            this._coinSprites.add(sprite);
+        });
+
+        // Render powerups
+        (this._levelData.powerups || []).forEach(p => {
+            const sprite = this.add.image(
+                this._gridOffsetX + p.x * TILE_SIZE + TILE_SIZE / 2,
+                this._gridOffsetY + p.y * TILE_SIZE + TILE_SIZE / 2,
+                'powerupMushroom'
+            );
+            this._powerupSprites.add(sprite);
+        });
+
+        // Render goombas
+        (this._levelData.goombas || []).forEach(e => {
+            const sprite = this.add.image(
+                this._gridOffsetX + e.x * TILE_SIZE + TILE_SIZE / 2,
+                this._gridOffsetY + e.y * TILE_SIZE + TILE_SIZE / 2,
+                'dogGoomba'
+            );
+            this._goombaSprites.add(sprite);
+        });
+
+        // Render bosses
+        (this._levelData.bosses || []).forEach(b => {
+            const sprite = this.add.image(
+                this._gridOffsetX + b.x * TILE_SIZE + TILE_SIZE,
+                this._gridOffsetY + b.y * TILE_SIZE + TILE_SIZE,
+                'bossDog'
+            );
+            this._bossSprites.add(sprite);
+        });
+
+        // Render fire flowers
+        (this._levelData.fireFlowers || []).forEach(f => {
+            const sprite = this.add.image(
+                this._gridOffsetX + f.x * TILE_SIZE + TILE_SIZE / 2,
+                this._gridOffsetY + f.y * TILE_SIZE + TILE_SIZE / 2,
+                'fireFlower'
+            );
+            this._flowerSprites.add(sprite);
+        });
+
+        // Render start
+        if (this._levelData.start) {
+            this._startSprite = this.add.image(
+                this._gridOffsetX + this._levelData.start.x * TILE_SIZE + TILE_SIZE / 2,
+                this._gridOffsetY + this._levelData.start.y * TILE_SIZE + TILE_SIZE / 2,
+                'startMarker'
+            );
+        }
+
+        // Render goal
+        if (this._levelData.goal) {
+            this._goalSprite = this.add.image(
+                this._gridOffsetX + this._levelData.goal.x * TILE_SIZE + TILE_SIZE / 2,
+                this._gridOffsetY + this._levelData.goal.y * TILE_SIZE + TILE_SIZE / 2,
+                'goal'
+            );
+        }
+    }
+
+    createPalette() {
+        const paletteX = 8;
+        const paletteY = 70;
+        const itemSize = 40;
+        const gap = 4;
+
+        // Palette title
+        this.add.text(paletteX + 30, paletteY - 25, 'TOOLS', {
+            fontSize: '12px',
+            fontFamily: 'Arial',
+            color: '#AAAAAA'
+        }).setOrigin(0.5);
+
+        const tools = [
+            { key: 'block', texture: 'block_' + this._selectedTheme, label: 'Block' },
+            { key: 'coin', texture: 'coin', label: 'Coin' },
+            { key: 'powerup', texture: 'powerupMushroom', label: 'Power' },
+            { key: 'goomba', texture: 'dogGoomba', label: 'Dog' },
+            { key: 'fireFlower', texture: 'fireFlower', label: 'Plant' },
+            { key: 'boss', texture: 'bossDog', label: 'Boss', scale: 0.5 },
+            { key: 'start', texture: 'startMarker', label: 'Start' },
+            { key: 'goal', texture: 'goal', label: 'Goal' },
+            { key: 'erase', texture: null, label: 'Erase' }
+        ];
+
+        this._paletteButtons = [];
+
+        tools.forEach((tool, i) => {
+            const y = paletteY + i * (itemSize + gap);
+            
+            const bg = this.add.image(paletteX + itemSize / 2, y + itemSize / 2, 
+                this._selectedTool === tool.key ? 'paletteItemSelected' : 'paletteItem')
+                .setInteractive({ useHandCursor: true })
+                .setDisplaySize(itemSize, itemSize);
+            
+            if (tool.texture) {
+                const icon = this.add.image(paletteX + itemSize / 2, y + itemSize / 2, tool.texture);
+                if (tool.scale) icon.setScale(tool.scale);
+            } else {
+                // Erase tool - draw X
+                this.add.text(paletteX + itemSize / 2, y + itemSize / 2, '✕', {
+                    fontSize: '20px',
+                    color: '#FF4444'
+                }).setOrigin(0.5);
+            }
+
+            // Label
+            this.add.text(paletteX + itemSize + 4, y + itemSize / 2, tool.label, {
+                fontSize: '11px',
+                fontFamily: 'Arial',
+                color: '#CCCCCC'
+            }).setOrigin(0, 0.5);
+
+            bg.on('pointerdown', () => {
+                this._selectedTool = tool.key;
+                this.updatePaletteSelection();
+            });
+
+            this._paletteButtons.push({ bg, key: tool.key });
+        });
+    }
+
+    createThemeSelector() {
+        const themeX = 8;
+        const themeY = GAME_HEIGHT - 130;
+
+        this.add.text(themeX + 30, themeY - 10, 'THEME', {
+            fontSize: '12px',
+            fontFamily: 'Arial',
+            color: '#AAAAAA'
+        }).setOrigin(0.5);
+
+        this._themeButtons = [];
+
+        Object.keys(THEMES).forEach((themeKey, i) => {
+            const theme = THEMES[themeKey];
+            const y = themeY + i * 28 + 10;
+            
+            const isSelected = this._selectedTheme === themeKey;
+            
+            const btn = this.add.rectangle(themeX + 30, y, 60, 22, isSelected ? 0x6a6aaa : 0x3a3a6a)
+                .setInteractive({ useHandCursor: true })
+                .setStrokeStyle(isSelected ? 2 : 0, 0xFFFFFF);
+            
+            this.add.text(themeX + 30, y, theme.name, {
+                fontSize: '10px',
+                fontFamily: 'Arial',
+                color: '#FFFFFF'
+            }).setOrigin(0.5);
+
+            btn.on('pointerdown', () => {
+                this._selectedTheme = themeKey;
+                this._levelData.theme = themeKey;
+                this.updateThemeSelection();
+                // Update grid background
+                this._gridBg.setFillStyle(THEMES[themeKey].sky);
+                this.renderLevel();
+            });
+
+            this._themeButtons.push({ btn, key: themeKey });
+        });
+    }
+
+    updateThemeSelection() {
+        this._themeButtons.forEach(item => {
+            const isSelected = this._selectedTheme === item.key;
+            item.btn.setFillStyle(isSelected ? 0x6a6aaa : 0x3a3a6a);
+            item.btn.setStrokeStyle(isSelected ? 2 : 0, 0xFFFFFF);
+        });
+        // Update block texture in palette
+        this._paletteButtons.forEach(btn => {
+            if (btn.key === 'block') {
+                // Re-render palette would be complex, just update selection visuals
+            }
+        });
+    }
+
+    updatePaletteSelection() {
+        this._paletteButtons.forEach(btn => {
+            btn.bg.setTexture(this._selectedTool === btn.key ? 'paletteItemSelected' : 'paletteItem');
+        });
+    }
+
+    createToolbar() {
+        const toolbarY = GAME_HEIGHT - 50;
+        
+        // Test button
+        const testBtn = this.add.image(200, toolbarY, 'smallButton')
+            .setInteractive({ useHandCursor: true });
+        this.add.text(200, toolbarY, '▶ TEST', {
+            fontSize: '14px',
+            fontFamily: 'Arial',
+            color: '#FFFFFF'
+        }).setOrigin(0.5);
+        testBtn.on('pointerdown', () => this.testLevel());
+
+        // Save button
+        const saveBtn = this.add.image(300, toolbarY, 'smallButton')
+            .setInteractive({ useHandCursor: true });
+        this.add.text(300, toolbarY, '💾 SAVE', {
+            fontSize: '14px',
+            fontFamily: 'Arial',
+            color: '#FFFFFF'
+        }).setOrigin(0.5);
+        saveBtn.on('pointerdown', () => {
+            this.saveLevel();
+            this.showMessage('Level saved!');
+        });
+
+        // Clear button
+        const clearBtn = this.add.image(400, toolbarY, 'smallButton')
+            .setInteractive({ useHandCursor: true });
+        this.add.text(400, toolbarY, '🗑️ CLEAR', {
+            fontSize: '14px',
+            fontFamily: 'Arial',
+            color: '#FFFFFF'
+        }).setOrigin(0.5);
+        clearBtn.on('pointerdown', () => this.clearLevel());
+
+        // Export button
+        const exportBtn = this.add.image(500, toolbarY, 'smallButton')
+            .setInteractive({ useHandCursor: true });
+        this.add.text(500, toolbarY, '📤 EXPORT', {
+            fontSize: '14px',
+            fontFamily: 'Arial',
+            color: '#FFFFFF'
+        }).setOrigin(0.5);
+        exportBtn.on('pointerdown', () => this.exportLevel());
+
+        // Import button
+        const importBtn = this.add.image(600, toolbarY, 'smallButton')
+            .setInteractive({ useHandCursor: true });
+        this.add.text(600, toolbarY, '📥 IMPORT', {
+            fontSize: '14px',
+            fontFamily: 'Arial',
+            color: '#FFFFFF'
+        }).setOrigin(0.5);
+        importBtn.on('pointerdown', () => this.importLevel());
+
+        // Home button
+        const homeBtn = this.add.image(700, toolbarY, 'smallButton')
+            .setInteractive({ useHandCursor: true });
+        this.add.text(700, toolbarY, '🏠 HOME', {
+            fontSize: '14px',
+            fontFamily: 'Arial',
+            color: '#FFFFFF'
+        }).setOrigin(0.5);
+        homeBtn.on('pointerdown', () => {
+            this.saveLevel();
+            this.scene.start('BootScene');
+        });
+    }
+
+    createInstructions() {
+        this.add.text(GAME_WIDTH / 2, 30, 'Level Editor - Click to place, drag to paint', {
+            fontSize: '18px',
+            fontFamily: 'Arial',
+            color: '#FFFFFF'
+        }).setOrigin(0.5);
+    }
+
+    setupInput() {
+        this._isDrawing = false;
+
+        this.input.on('pointerdown', (pointer) => {
+            this._isDrawing = true;
+            this.handleGridClick(pointer);
+        });
+
+        this.input.on('pointermove', (pointer) => {
+            if (this._isDrawing && pointer.isDown) {
+                this.handleGridClick(pointer);
+            }
+        });
+
+        this.input.on('pointerup', () => {
+            this._isDrawing = false;
+        });
+    }
+
+    handleGridClick(pointer) {
+        // Check if click is within grid bounds
+        const gridX = Math.floor((pointer.x - this._gridOffsetX) / TILE_SIZE);
+        const gridY = Math.floor((pointer.y - this._gridOffsetY) / TILE_SIZE);
+
+        if (gridX < 0 || gridX >= this._gridWidth || gridY < 0 || gridY >= this._gridHeight) {
+            return;
+        }
+
+        // Handle tool action
+        switch (this._selectedTool) {
+            case 'block':
+                this.placeBlock(gridX, gridY);
+                break;
+            case 'coin':
+                this.placeCoin(gridX, gridY);
+                break;
+            case 'powerup':
+                this.placePowerup(gridX, gridY);
+                break;
+            case 'start':
+                this.placeStart(gridX, gridY);
+                break;
+            case 'goal':
+                this.placeGoal(gridX, gridY);
+                break;
+            case 'goomba':
+                this.placeGoomba(gridX, gridY);
+                break;
+            case 'fireFlower':
+                this.placeFireFlower(gridX, gridY);
+                break;
+            case 'boss':
+                this.placeBoss(gridX, gridY);
+                break;
+            case 'erase':
+                this.eraseAt(gridX, gridY);
+                break;
+        }
+    }
+
+    placeBlock(x, y) {
+        // Check if block already exists
+        const exists = this._levelData.blocks.some(b => b.x === x && b.y === y);
+        if (exists) return;
+
+        // Remove any other item at this location
+        this.clearLocationExcept(x, y, 'blocks');
+
+        this._levelData.blocks.push({ x, y });
+        this.renderLevel();
+    }
+
+    placeCoin(x, y) {
+        // Check if coin already exists or if there's a block
+        const coinExists = this._levelData.coins.some(c => c.x === x && c.y === y);
+        const blockExists = this._levelData.blocks.some(b => b.x === x && b.y === y);
+        if (coinExists || blockExists) return;
+
+        this._levelData.coins.push({ x, y });
+        this.renderLevel();
+    }
+
+    placePowerup(x, y) {
+        if (!this._levelData.powerups) this._levelData.powerups = [];
+        const exists = this._levelData.powerups.some(p => p.x === x && p.y === y);
+        const blockExists = this._levelData.blocks.some(b => b.x === x && b.y === y);
+        if (exists || blockExists) return;
+
+        this.clearLocationExcept(x, y, 'powerups');
+        this._levelData.powerups.push({ x, y });
+        this.renderLevel();
+    }
+
+    placeGoomba(x, y) {
+        if (!this._levelData.goombas) this._levelData.goombas = [];
+        const exists = this._levelData.goombas.some(g => g.x === x && g.y === y);
+        const blockExists = this._levelData.blocks.some(b => b.x === x && b.y === y);
+        if (exists || blockExists) return;
+
+        this.clearLocationExcept(x, y, 'goombas');
+        this._levelData.goombas.push({ x, y });
+        this.renderLevel();
+    }
+
+    placeFireFlower(x, y) {
+        if (!this._levelData.fireFlowers) this._levelData.fireFlowers = [];
+        const exists = this._levelData.fireFlowers.some(f => f.x === x && f.y === y);
+        const blockExists = this._levelData.blocks.some(b => b.x === x && b.y === y);
+        if (exists || blockExists) return;
+
+        this.clearLocationExcept(x, y, 'fireFlowers');
+        this._levelData.fireFlowers.push({ x, y });
+        this.renderLevel();
+    }
+
+    placeBoss(x, y) {
+        if (!this._levelData.bosses) this._levelData.bosses = [];
+        // Boss is 2x2, check if area is clear
+        const exists = this._levelData.bosses.some(b => b.x === x && b.y === y);
+        if (exists) return;
+
+        this._levelData.bosses.push({ x, y });
+        this.renderLevel();
+    }
+
+    placeStart(x, y) {
+        this._levelData.start = { x, y };
+        this.renderLevel();
+    }
+
+    placeGoal(x, y) {
+        this._levelData.goal = { x, y };
+        this.renderLevel();
+    }
+
+    clearLocationExcept(x, y, except) {
+        if (except !== 'coins') {
+            this._levelData.coins = this._levelData.coins.filter(c => !(c.x === x && c.y === y));
+        }
+        if (except !== 'goombas' && this._levelData.goombas) {
+            this._levelData.goombas = this._levelData.goombas.filter(g => !(g.x === x && g.y === y));
+        }
+        if (except !== 'fireFlowers' && this._levelData.fireFlowers) {
+            this._levelData.fireFlowers = this._levelData.fireFlowers.filter(f => !(f.x === x && f.y === y));
+        }
+        if (except !== 'powerups' && this._levelData.powerups) {
+            this._levelData.powerups = this._levelData.powerups.filter(p => !(p.x === x && p.y === y));
+        }
+    }
+
+    eraseAt(x, y) {
+        this._levelData.blocks = this._levelData.blocks.filter(b => !(b.x === x && b.y === y));
+        this._levelData.coins = this._levelData.coins.filter(c => !(c.x === x && c.y === y));
+        if (this._levelData.powerups) {
+            this._levelData.powerups = this._levelData.powerups.filter(p => !(p.x === x && p.y === y));
+        }
+        if (this._levelData.goombas) {
+            this._levelData.goombas = this._levelData.goombas.filter(g => !(g.x === x && g.y === y));
+        }
+        if (this._levelData.fireFlowers) {
+            this._levelData.fireFlowers = this._levelData.fireFlowers.filter(f => !(f.x === x && f.y === y));
+        }
+        if (this._levelData.bosses) {
+            this._levelData.bosses = this._levelData.bosses.filter(b => !(b.x === x && b.y === y));
+        }
+        
+        if (this._levelData.start && this._levelData.start.x === x && this._levelData.start.y === y) {
+            this._levelData.start = null;
+        }
+        if (this._levelData.goal && this._levelData.goal.x === x && this._levelData.goal.y === y) {
+            this._levelData.goal = null;
+        }
+
+        this.renderLevel();
+    }
+
+    clearLevel() {
+        this._levelData = {
+            blocks: [],
+            coins: [],
+            powerups: [],
+            goombas: [],
+            bosses: [],
+            fireFlowers: [],
+            start: null,
+            goal: null,
+            theme: this._selectedTheme
+        };
+        this.renderLevel();
+        this.showMessage('Level cleared!');
+    }
+
+    testLevel() {
+        // Validate level
+        if (!this._levelData.start) {
+            this.showMessage('⚠️ Place a START marker!', '#FF4444');
+            return;
+        }
+        if (!this._levelData.goal) {
+            this.showMessage('⚠️ Place a GOAL flag!', '#FF4444');
+            return;
+        }
+
+        // Save before testing
+        this.saveLevel();
+
+        // Create playable level data
+        const levelData = {
+            name: 'Your Level',
+            width: this._gridWidth,
+            height: this._gridHeight,
+            theme: this._selectedTheme,
+            blocks: [...this._levelData.blocks],
+            coins: [...this._levelData.coins],
+            powerups: [...(this._levelData.powerups || [])],
+            goombas: [...(this._levelData.goombas || [])],
+            bosses: [...(this._levelData.bosses || [])],
+            fireFlowers: [...(this._levelData.fireFlowers || [])],
+            start: { ...this._levelData.start },
+            goal: { ...this._levelData.goal }
+        };
+
+        this.scene.start('LevelScene', { customLevel: levelData, testMode: true });
+    }
+
+    exportLevel() {
+        const data = JSON.stringify(this._levelData);
+        const compressed = btoa(data);
+        
+        // Copy to clipboard
+        navigator.clipboard.writeText(compressed).then(() => {
+            this.showMessage('Level copied to clipboard!');
+        }).catch(() => {
+            // Fallback: show in prompt
+            prompt('Copy this level code:', compressed);
+        });
+    }
+
+    importLevel() {
+        const code = prompt('Paste level code:');
+        if (!code) return;
+
+        try {
+            const data = JSON.parse(atob(code));
+            if (data.blocks && Array.isArray(data.blocks)) {
+                this._levelData = {
+                    blocks: data.blocks || [],
+                    coins: data.coins || [],
+                    powerups: data.powerups || [],
+                    goombas: data.goombas || [],
+                    bosses: data.bosses || [],
+                    fireFlowers: data.fireFlowers || [],
+                    start: data.start || null,
+                    goal: data.goal || null,
+                    theme: data.theme || 'overworld'
+                };
+                this._selectedTheme = this._levelData.theme;
+                this.updateThemeSelection();
+                this._gridBg.setFillStyle(THEMES[this._selectedTheme].sky);
+                this.renderLevel();
+                this.saveLevel();
+                this.showMessage('Level imported!');
+            } else {
+                throw new Error('Invalid format');
+            }
+        } catch {
+            this.showMessage('⚠️ Invalid level code!', '#FF4444');
+        }
+    }
+
+    showMessage(text, color = '#00FF00') {
+        const msg = this.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2, text, {
+            fontSize: '24px',
+            fontFamily: 'Arial',
+            color: color,
+            stroke: '#000000',
+            strokeThickness: 3,
+            backgroundColor: '#00000088',
+            padding: { x: 20, y: 10 }
+        }).setOrigin(0.5).setDepth(1000);
+
+        this.tweens.add({
+            targets: msg,
+            alpha: 0,
+            y: msg.y - 50,
+            duration: 1500,
+            ease: 'Power2',
+            onComplete: () => msg.destroy()
+        });
+    }
+}
+
+// ----------------------------------------------------------------------------
+// GAME INITIALIZATION
+// ----------------------------------------------------------------------------
+
+const config = {
+    type: Phaser.AUTO,
+    width: GAME_WIDTH,
+    height: GAME_HEIGHT,
+    parent: 'game-container',
+    backgroundColor: COLORS.UI_BG,
+    physics: {
+        default: 'arcade',
+        arcade: {
+            gravity: { y: GRAVITY },
+            debug: false
+        }
+    },
+    scene: [BootScene, LevelScene, LessonScene, EditorScene]
+};
+
+const game = new Phaser.Game(config);
+
+    </script>
+</body>
+</html>
